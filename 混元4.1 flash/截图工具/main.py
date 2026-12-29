@@ -24,12 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-# 在 Qt 初始化前声明 DPI 感知，使 Qt 坐标与 mss 物理像素一致
-if sys.platform == "win32":
-    try:
-        ctypes.windll.user32.SetProcessDPIAware()
-    except Exception:
-        pass
+# DPI 感知由 Qt 自行设置，抓屏时按 devicePixelRatio 将逻辑坐标换算为物理像素
 
 WM_HOTKEY = 0x0312
 MOD_ALT = 0x0001
@@ -178,14 +173,22 @@ class SelectionOverlay(QWidget):
 
 
 def capture_region(rect: QRect, virtual_geometry: QRect) -> Image.Image:
-    """按全局屏幕坐标抓取指定区域，返回 Pillow RGB 图像。"""
+    """按 Qt 全局逻辑坐标抓取指定区域，换算为物理像素后返回 Pillow RGB 图像。"""
+    screen = QApplication.screenAt(rect.center()) or QApplication.primaryScreen()
+    ratio = screen.devicePixelRatio()
+    physical = QRect(
+        round(rect.x() * ratio),
+        round(rect.y() * ratio),
+        round(rect.width() * ratio),
+        round(rect.height() * ratio),
+    )
     with mss.MSS() as sct:
         virtual = sct.monitors[0]
         monitor = {
-            "left": virtual["left"] + (rect.x() - virtual_geometry.x()),
-            "top": virtual["top"] + (rect.y() - virtual_geometry.y()),
-            "width": rect.width(),
-            "height": rect.height(),
+            "left": virtual["left"] + (physical.x() - round(virtual_geometry.x() * ratio)),
+            "top": virtual["top"] + (physical.y() - round(virtual_geometry.y() * ratio)),
+            "width": physical.width(),
+            "height": physical.height(),
         }
         raw = sct.grab(monitor)
         return Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
