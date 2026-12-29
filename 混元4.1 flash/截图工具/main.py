@@ -2,27 +2,23 @@
 
 import ctypes
 from ctypes import wintypes
-from datetime import datetime
-from io import BytesIO
-from pathlib import Path
 import sys
 
 import mss
 from PIL import Image
 from PySide6.QtCore import QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QClipboard, QColor, QIcon, QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
-    QFileDialog,
-    QHBoxLayout,
     QLabel,
     QMenu,
     QMessageBox,
-    QPushButton,
     QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
+
+from annotator import AnnotationWindow
 
 # DPI 感知由 Qt 自行设置，抓屏时按 devicePixelRatio 将逻辑坐标换算为物理像素
 
@@ -194,17 +190,6 @@ def capture_region(rect: QRect, virtual_geometry: QRect) -> Image.Image:
         return Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
 
 
-def copy_to_clipboard(image: Image.Image) -> bool:
-    """把截图写入系统剪贴板（主输出），返回是否成功。"""
-    buffer = BytesIO()
-    image.save(buffer, format="PNG")
-    qimage = QImage()
-    qimage.loadFromData(buffer.getvalue(), "PNG")
-    clipboard = QApplication.clipboard()
-    clipboard.setImage(qimage, QClipboard.Clipboard)
-    return not clipboard.image().isNull()
-
-
 def make_tray_icon() -> QIcon:
     """程序内绘制托盘图标，避免额外图片资源依赖。"""
     pixmap = QPixmap(32, 32)
@@ -222,57 +207,6 @@ def make_tray_icon() -> QIcon:
     return QIcon(pixmap)
 
 
-class PreviewWindow(QWidget):
-    """截图预览：主输出为剪贴板，另存为 PNG 由用户自行选择路径。"""
-
-    def __init__(self, image: Image.Image, copied: bool):
-        super().__init__()
-        self._image = image
-        self.setWindowTitle("截图预览")
-        self.resize(640, 460)
-
-        buffer = BytesIO()
-        image.save(buffer, format="PNG")
-        pixmap = QPixmap()
-        pixmap.loadFromData(buffer.getvalue(), "PNG")
-
-        picture = QLabel()
-        picture.setAlignment(Qt.AlignCenter)
-        picture.setPixmap(
-            pixmap.scaled(600, 360, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        )
-
-        status = "已复制到剪贴板" if copied else "复制到剪贴板失败"
-        self._status = QLabel(f"尺寸：{image.width} × {image.height} · {status}")
-        save_button = QPushButton("另存为...")
-        save_button.clicked.connect(self._save_as)
-        close_button = QPushButton("关闭")
-        close_button.clicked.connect(self.close)
-
-        buttons = QHBoxLayout()
-        buttons.addStretch()
-        buttons.addWidget(save_button)
-        buttons.addWidget(close_button)
-
-        layout = QVBoxLayout(self)
-        layout.addWidget(picture)
-        layout.addWidget(self._status)
-        layout.addLayout(buttons)
-
-    def _save_as(self) -> None:
-        default = Path.home() / "Pictures" / f"screenshot_{datetime.now():%Y%m%d_%H%M%S}.png"
-        path, _ = QFileDialog.getSaveFileName(
-            self, "另存截图", str(default), "PNG 图片 (*.png)"
-        )
-        if not path:
-            return
-        try:
-            self._image.save(path, format="PNG")
-            self._status.setText(f"已另存为：{path}")
-        except Exception as exc:
-            QMessageBox.warning(self, "保存失败", f"无法保存截图：\n{exc}")
-
-
 def main() -> int:
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
@@ -280,7 +214,7 @@ def main() -> int:
     window = MainWindow()
     hotkey = WinHotkey(int(window.winId()))
     overlay = SelectionOverlay()
-    previews: list[PreviewWindow] = []
+    editors: list[AnnotationWindow] = []
 
     def start_selection():
         if overlay.isVisible():
@@ -292,12 +226,12 @@ def main() -> int:
         overlay.setFocus()
 
     def on_selected(rect: QRect):
-        image = capture_region(rect, QApplication.primaryScreen().virtualGeometry())
-        copied = copy_to_clipboard(image)
-        preview = PreviewWindow(image, copied)
-        previews.append(preview)
-        preview.show()
-        preview.raise_()
+        vgeo = QApplication.primaryScreen().virtualGeometry()
+        image = capture_region(rect, vgeo)
+        editor = AnnotationWindow(image, vgeo)
+        editors.append(editor)
+        editor.show()
+        editor.raise_()
 
     window.hotkey_triggered.connect(start_selection)
     overlay.selected.connect(on_selected)
